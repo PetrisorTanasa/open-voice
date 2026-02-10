@@ -1,0 +1,19 @@
+# --- CEEA CE AI CERUT SPECIFIC ---
+data-db/
+data-db
+
+# --- NODE.JS STANDARD ---
+node_modules/
+npm-debug.log
+*.log
+
+# --- MEDIU SI SECURITATE ---
+.env
+.env.local
+
+# --- SISTEM DE OPERARE (Junk files) ---
+.DS_Store
+Thumbs.db
+
+# --- DOCKER (Optional, daca vrei sa ignori logurile locale docker) ---
+docker-compose.override.yml
