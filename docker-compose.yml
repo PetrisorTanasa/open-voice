@@ -1,0 +1,26 @@
+services:
+  app:
+    build: .
+    container_name: voice-chat-app
+    restart: always
+    ports:
+      - "3000:3000"
+    depends_on:
+      - mongo
+    environment:
+      - MONGO_URI=mongodb://mongo:27017/chat-app
+
+  mongo:
+    image: mongo:latest
+    container_name: chat-database
+    restart: always
+    volumes:
+      - ./data-db:/data/db
+
+  # ACESTA ESTE GATEWAY-UL PENTRU PRIETENI
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    restart: always
+    command: tunnel --url http://app:3000
+    depends_on:
+      - app

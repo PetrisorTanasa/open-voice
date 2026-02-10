@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>TERMINAL PUSH LINK</title>
+    
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+
+    <style>
+        /* STIL HACKER */
+        body { background: #000; color: #0f0; font-family: 'Courier New', monospace; padding: 10px; display: flex; flex-direction: column; height: 100vh; margin: 0; box-sizing: border-box; overflow: hidden; }
+        
+        #debug-console { height: 100px; border: 1px solid #333; background: #050505; overflow-y: auto; padding: 5px; margin-bottom: 5px; font-size: 10px; }
+        .log-ok { color: #0f0; } .log-err { color: #f00; font-weight: bold;} .log-info { color: #0ff; }
+
+        #main-ui { display: flex; flex: 1; gap: 5px; overflow: hidden; flex-direction: column; }
+        @media(min-width: 768px) { #main-ui { flex-direction: row; } }
+
+        #left-panel { flex: 1; display: flex; flex-direction: column; border: 1px solid #555; padding: 5px; }
+        #users-area { flex: 1; display: flex; flex-wrap: wrap; gap: 5px; align-content: flex-start; overflow-y: auto; }
+        
+        /* Video Mare */
+        .video-wrapper {
+            width: 100%; height: 300px; border: 2px dashed #00f; background: #111;
+            display: flex; flex-direction: column; position: relative; margin-bottom: 5px; flex-shrink: 0;
+        }
+        video { width: 100%; height: 100%; object-fit: contain; background: black; }
+        .video-label { position: absolute; top:0; left:0; background:blue; color:white; padding:2px; font-size: 10px; z-index: 10;}
+
+        /* Audio Card */
+        .audio-card {
+            width: 90px; height: 70px; border: 1px solid #555; background: #111;
+            display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; font-size: 11px;
+        }
+        .audio-card.me { border-color: #0f0; }
+
+        /* Controale */
+        #controls { margin-top: 5px; display: flex; gap: 5px; justify-content: center; flex-wrap: wrap; min-height: 50px;}
+        .btn { background: black; color: #0f0; border: 1px solid #0f0; padding: 10px; cursor: pointer; font-weight: bold; flex: 1; min-width: 60px; font-size: 12px; }
+        .btn.active { background: #f00; color: black; border-color: #f00; }
+        .btn.screen-on { background: blue; color: white; border-color: blue; }
+
+        #chat-area { flex: 0.6; border: 1px solid #555; display: flex; flex-direction: column; background: #050505; }
+        #chat-window { flex: 1; overflow-y: auto; padding: 5px; font-size: 12px; }
+        input { padding: 10px; background: #111; border: none; color: #0f0; border-top: 1px solid #555; outline: none; }
+
+        #overlay { position: fixed; top:0; left:0; width:100%; height:100%; background: rgba(0,0,0,0.95); z-index: 999; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+        #start-btn { padding: 15px 30px; font-size: 18px; background: #0f0; border: none; cursor: pointer; font-weight: bold; margin-top: 20px; }
+        #username { padding: 10px; font-size: 18px; text-align: center; background: black; color: #0f0; border: 1px solid #0f0; width: 70%;}
+    </style>
+</head>
+<body>
+
+    <div id="overlay">
+        <h1>PUSH TERMINAL</h1>
+        <input type="text" id="username" placeholder="Identitate...">
+        <button id="start-btn" onclick="initApp()">CONNECT</button>
+    </div>
+
+    <div id="debug-console"></div>
+
+    <div id="main-ui">
+        <div id="left-panel">
+            <div id="users-area"></div>
+            <div id="controls">
+                <button class="btn" id="mute-btn" onclick="toggleMute()">MUTE</button>
+                <button class="btn" id="deaf-btn" onclick="toggleDeafen()">DEAFEN</button>
+                <button class="btn" id="screen-btn" onclick="toggleScreen()">SHARE SCREEN</button>
+            </div>
+        </div>
+        <div id="chat-area">
+            <div id="chat-window"></div>
+            <input type="text" id="chat-input" placeholder="Mesaj...">
+        </div>
+    </div>
+
+<script>
+    const log = (msg, type='ok') => {
+        const d = document.createElement('div');
+        d.className = `log-${type}`;
+        d.innerText = `[${new Date().toLocaleTimeString()}] ${msg}`;
+        document.getElementById('debug-console').prepend(d);
+    };
+
+    // --- VARIABLES ---
+    let socket, myPeer;
+    let myStream, screenStream;
+    let myName = "";
+    const ROOM_ID = window.location.pathname.substring(1) || "lobby";
+    
+    // LISTA CU TOTI CEI DIN CAMERĂ (CRITIC PENTRU PUSH)
+    const connectedPeers = new Set(); // Tinem minte ID-urile lor
+
+    let isSharing = false;
+    let isMuted = false;
+    let isDeafened = false;
+
+    // --- INIT ---
+    async function initApp() {
+        const u = document.getElementById('username').value;
+        if(!u) return alert("Nume?");
+        myName = u;
+        document.getElementById('overlay').remove();
+
+        // Audio unlock
+        document.body.addEventListener('touchstart', () => {
+             const a = new Audio(); a.play().catch(e=>{});
+        }, {once:true});
+
+        // 1. SOCKET
+        socket = io('/', { transports: ['polling'] });
+        
+        socket.on('connect', () => log("Socket: OK"));
+        
+        socket.on('create-message', m => showMsg(m));
+        socket.on('load-history', ms => ms.forEach(showMsg));
+
+        // CAND INTRA CINEVA
+        socket.on('user-connected', (uid, uname) => {
+            log(`Intrare user: ${uname}`, 'info');
+            connectedPeers.add(uid); // Il adaugam in lista
+            
+            // 1. Il sunam cu Audio
+            callUser(uid, uname, myStream, 'audio');
+
+            // 2. Daca facem Share acum, il sunam SI cu Video imediat!
+            if (isSharing && screenStream) {
+                log(`Trimit ecranul catre noul user...`);
+                callUser(uid, uname, screenStream, 'screen');
+            }
+        });
+
+        socket.on('user-disconnected', uid => {
+            connectedPeers.delete(uid); // Il scoatem din lista
+            if(document.getElementById(`u-${uid}`)) document.getElementById(`u-${uid}`).remove();
+        });
+
+        // 2. MICROFON
+        try {
+            myStream = await navigator.mediaDevices.getUserMedia({audio: true, video: false});
+            log("Mic OK", 'ok');
+            addAudioCard('me', myName, true);
+        } catch(e) { log("Mic Fail (Doar ascultator)", 'err'); }
+
+        // 3. PEERJS
+        myPeer = new Peer(undefined);
+        myPeer.on('open', id => {
+            log("ID Meu: " + id);
+            socket.emit('join-room', ROOM_ID, id, myName);
+        });
+
+        // CAND PRIMESC APEL (Audio sau Video)
+        myPeer.on('call', call => {
+            // Raspundem ca sa stabilim conexiunea
+            // Folosim un dummy stream ca raspuns (PeerJS cere stream la schimb)
+            call.answer(myStream || createDummyStream());
+            
+            // Verificam ce tip de apel e prin Metadata
+            const type = (call.metadata && call.metadata.type) ? call.metadata.type : 'audio';
+            const callerName = (call.metadata && call.metadata.name) ? call.metadata.name : 'Remote';
+
+            call.on('stream', remoteStream => {
+                if (type === 'screen') {
+                    log("📡 Primesc VIDEO!");
+                    addVideoUI(call.peer, `${callerName}'s SCREEN`, remoteStream, false);
+                } else {
+                    addAudioCard(call.peer, callerName, false, remoteStream);
+                }
+            });
+        });
+    }
+
+    // --- FUNCTIA UNIVERSALA DE APELARE (PUSH) ---
+    function callUser(peerId, userName, stream, type) {
+        if(!myPeer) return;
+        
+        // Sunam userul cu stream-ul specific (Mic sau Ecran)
+        const call = myPeer.call(peerId, stream, {
+            metadata: { 
+                type: type, // 'audio' sau 'screen'
+                name: myName
+            }
+        });
+
+        // Daca e audio, vrem sa auzim raspunsul. Daca e ecran, nu ne pasa de raspuns.
+        if (type === 'audio') {
+            call.on('stream', rs => addAudioCard(peerId, userName, false, rs));
+        }
+    }
+
+    // --- SCREEN SHARE LOGIC (PUSH MODE) ---
+    async function toggleScreen() {
+        if(isSharing) {
+            // STOP
+            screenStream.getTracks().forEach(t => t.stop());
+            document.getElementById('screen-btn').classList.remove('screen-on');
+            if(document.getElementById('my-preview')) document.getElementById('my-preview').remove();
+            
+            // Din pacate PeerJS nu are "close call" usor, dar cand oprim track-urile, video-ul va ingheta la ceilalti
+            log("Share oprit locally.");
+            isSharing = false;
+        } else {
+            // START
+            try {
+                screenStream = await navigator.mediaDevices.getDisplayMedia({video:true, audio:true});
+                
+                document.getElementById('screen-btn').classList.add('screen-on');
+                addVideoUI('my-preview', "MY SCREEN", screenStream, true);
+                isSharing = true;
+
+                // CRITIC: PUSH TO ALL
+                // Iteram prin toti cei conectati si ii sunam cu video
+                log(`📺 Trimit ecranul la ${connectedPeers.size} useri...`);
+                connectedPeers.forEach(peerId => {
+                    callUser(peerId, "Remote", screenStream, 'screen');
+                });
+
+                screenStream.getVideoTracks()[0].onended = () => toggleScreen();
+
+            } catch(e) { log("Share Anulat", 'err'); }
+        }
+    }
+
+    // --- UI HELPERS ---
+    function addAudioCard(id, name, isMe, stream) {
+        if(document.getElementById(`u-${id}`)) return;
+        const d = document.createElement('div');
+        d.className = `audio-card ${isMe ? 'me' : ''}`;
+        d.id = `u-${id}`;
+        d.innerHTML = `<b>${name}</b>`;
+        
+        if(stream && !isMe) {
+            const a = document.createElement('audio');
+            a.srcObject = stream;
+            a.autoplay = true; a.playsInline = true;
+            if(isDeafened) a.muted = true;
+            d.appendChild(a);
+        }
+        document.getElementById('users-area').appendChild(d);
+    }
+
+    function addVideoUI(id, label, stream, local) {
+        // Evitam duplicatele video
+        const vidId = `vid-${id}`;
+        if(document.getElementById(vidId)) return;
+
+        const d = document.createElement('div');
+        d.className = 'video-wrapper';
+        d.id = vidId;
+        
+        const v = document.createElement('video');
+        v.srcObject = stream;
+        v.autoplay = true; v.playsInline = true; v.controls = true;
+        if(local) v.muted = true;
+        
+        v.onloadedmetadata = () => {
+             v.play().catch(e => log("Autoplay block! Click play.", 'err'));
+        };
+
+        d.innerHTML = `<div class="video-label">${label}</div>`;
+        d.appendChild(v);
+        document.getElementById('users-area').prepend(d);
+    }
+
+    function createDummyStream() {
+        const ctx = new AudioContext();
+        const osc = ctx.createOscillator();
+        const dst = osc.connect(ctx.createMediaStreamDestination());
+        osc.start();
+        return dst.stream;
+    }
+
+    // CONTROLS
+    function toggleMute() {
+        if(!myStream) return;
+        isMuted = !isMuted;
+        myStream.getAudioTracks()[0].enabled = !isMuted;
+        document.getElementById('mute-btn').classList.toggle('active');
+    }
+    function toggleDeafen() {
+        isDeafened = !isDeafened;
+        document.querySelectorAll('audio').forEach(a => a.muted = isDeafened);
+        document.getElementById('deaf-btn').classList.toggle('active');
+    }
+
+    // CHAT
+    document.getElementById('chat-input').addEventListener('keydown', e=>{
+        if(e.key==='Enter' && e.target.value) {
+            socket.emit('message', {text:e.target.value, time:new Date().toLocaleTimeString()});
+            e.target.value='';
+        }
+    });
+    function showMsg(m) {
+        const d=document.createElement('div');
+        d.style.color = m.user===myName ? '#0f0':'#fff';
+        d.innerHTML = `[${m.time}] <b>${m.user}:</b> ${m.text}`;
+        document.getElementById('chat-window').appendChild(d);
+    }
+</script>
+</body>
+</html>
